@@ -1,5 +1,6 @@
 import difflib
 import hmac
+import math
 import requests
 import pandas as pd
 import numpy as np
@@ -87,7 +88,7 @@ APP_PASSWORD = get_secret("APP_PASSWORD", "")
 
 def check_password():
     if not APP_PASSWORD:
-        return True  # ถ้ารันในเครื่องแล้วยังไม่ได้ตั้งรหัสผ่าน ให้เข้าใช้งานได้เลย
+        return True
     if st.session_state.get("password_correct", False):
         return True
 
@@ -161,7 +162,9 @@ def load_and_train(csv_code):
         "elo": {}, "last_date": {},
         "home_gf": {}, "home_ga": {}, "home_sot": {},
         "away_gf": {}, "away_ga": {}, "away_sot": {},
-        "h2h": {}, "elo_history": {}, "form_history": {}
+        "h2h": {}, "elo_history": {}, "form_history": {},
+        "league_avg_h": float(df["FTHG"].mean()),
+        "league_avg_a": float(df["FTAG"].mean()),
     }
     features = {k: [] for k in [
         "home_elo", "away_elo", "home_rest", "away_rest",
@@ -270,6 +273,37 @@ def predict_match(model, feature_cols, state, home, away, h_rest=7, a_rest=7):
     prob_a, prob_d, prob_h = model.predict_proba(row)[0]
     return prob_h, prob_d, prob_a, h_elo, a_elo
 
+def poisson_pmf(k, lam):
+    return math.exp(-lam) * (lam ** k) / math.factorial(k)
+
+def predict_score_poisson(state, home, away):
+    avg_h = state.get("league_avg_h", 1.5)
+    avg_a = state.get("league_avg_a", 1.2)
+
+    h_gf = np.mean(state["home_gf"].get(home, [avg_h])[-8:])
+    h_ga = np.mean(state["home_ga"].get(home, [avg_a])[-8:])
+    a_gf = np.mean(state["away_gf"].get(away, [avg_a])[-8:])
+    a_ga = np.mean(state["away_ga"].get(away, [avg_h])[-8:])
+
+    exp_h = max((h_gf / avg_h) * (a_ga / avg_h) * avg_h, 0.15)
+    exp_a = max((a_gf / avg_a) * (h_ga / avg_a) * avg_a, 0.15)
+
+    scores = []
+    prob_over_25 = 0.0
+    prob_btts = 0.0
+    for i in range(7):
+        pi = poisson_pmf(i, exp_h)
+        for j in range(7):
+            p = pi * poisson_pmf(j, exp_a)
+            scores.append((f"{i} - {j}", p))
+            if i + j >= 3:
+                prob_over_25 += p
+            if i >= 1 and j >= 1:
+                prob_btts += p
+
+    scores.sort(key=lambda x: x[1], reverse=True)
+    return exp_h, exp_a, scores[:3], prob_over_25, prob_btts
+
 # ==========================================
 # 5. Sidebar & โหลดโมเดลตามลีก
 # ==========================================
@@ -297,16 +331,16 @@ with st.sidebar:
 model, feat_cols, state, teams, last_updated = load_and_train(league_cfg["csv"])
 
 st.title(f"⚽ {selected_league} — AI Predictor & Value Bet")
-st.caption(f"โมเดล: Calibrated XGBoost (Elo + ฟอร์มเหย้า/เยือน + วันพัก + H2H) | อัปเดตสถิติล่าสุด: {last_updated}")
+st.caption(f"โมเดล: Calibrated XGBoost + Poisson Score | อัปเดตสถิติล่าสุด: {last_updated}")
 
 tab1, tab2, tab3 = st.tabs([
-    "🎯 ทำนายคู่เดียว & เช็ก Value Bet",
+    "🎯 ทำนายคู่เดียว & สกอร์",
     "📅 สแกนโปรแกรมนัดถัดไป (API)",
     "📊 อันดับ Elo & กราฟฟอร์มทีม"
 ])
 
 # ==========================================
-# แท็บ 1: ทำนายคู่เดียว
+# แท็บ 1: ทำนายคู่เดียว + สกอร์ + สูง/ต่ำ
 # ==========================================
 with tab1:
     c1, c2 = st.columns(2)
@@ -334,12 +368,6 @@ with tab1:
         m2.metric("🤝 เสมอ", f"{prob_d*100:.1f}%", f"Fair Odds: {1/prob_d:.2f}")
         m3.metric(f"✈️ {away_team} ชนะ", f"{prob_a*100:.1f}%", f"Fair Odds: {1/prob_a:.2f} | Elo: {a_elo:.0f}")
 
-        chart_df = pd.DataFrame({
-            "ผลลัพธ์": [f"{home_team} ชนะ", "เสมอ", f"{away_team} ชนะ"],
-            "ความน่าจะเป็น (%)": [prob_h * 100, prob_d * 100, prob_a * 100]
-        }).set_index("ผลลัพธ์")
-        st.bar_chart(chart_df)
-
         st.subheader("🔥 ผลวิเคราะห์ Value Bet")
         ev_h, ev_d, ev_a = (prob_h * odd_h) - 1, (prob_d * odd_d) - 1, (prob_a * odd_a) - 1
         found = False
@@ -349,6 +377,28 @@ with tab1:
                 found = True
         if not found:
             st.info(f"➖ ยังไม่พบหน้าที่มี EV เกินเกณฑ์ {ev_threshold*100:.0f}% (EV สูงสุดตอนนี้คือ {max(ev_h, ev_d, ev_a)*100:+.1f}%)")
+
+        # ส่วนทำนายสกอร์ + สูง/ต่ำ (Poisson Model)
+        st.divider()
+        st.subheader("⚽ ทำนายสกอร์ & สูง/ต่ำ (Poisson Model)")
+        exp_h, exp_a, top_scores, prob_over_25, prob_btts = predict_score_poisson(state, home_team, away_team)
+
+        s1, s2, s3 = st.columns(3)
+        s1.metric("🥇 สกอร์เต็ง 1", top_scores[0][0], f"โอกาสเกิด {top_scores[0][1]*100:.1f}%")
+        s2.metric("🥈 สกอร์เต็ง 2", top_scores[1][0], f"โอกาสเกิด {top_scores[1][1]*100:.1f}%")
+        s3.metric("🥉 สกอร์เต็ง 3", top_scores[2][0], f"โอกาสเกิด {top_scores[2][1]*100:.1f}%")
+
+        g1, g2, g3 = st.columns(3)
+        g1.metric("🎯 คาดการณ์ประตู (xG)", f"{exp_h:.2f} - {exp_a:.2f}", f"รวม {exp_h + exp_a:.2f} ลูก")
+        g2.metric("📈 สูง 2.5 ลูก (Over 2.5)", f"{prob_over_25*100:.1f}%", f"ต่ำ 2.5 ลูก: {(1-prob_over_25)*100:.1f}%")
+        g3.metric("⚔️ ยิงทั้งสองฝั่ง (BTTS)", f"{prob_btts*100:.1f}%", f"ไม่ยิงทั้งคู่: {(1-prob_btts)*100:.1f}%")
+
+        st.divider()
+        chart_df = pd.DataFrame({
+            "ผลลัพธ์": [f"{home_team} ชนะ", "เสมอ", f"{away_team} ชนะ"],
+            "ความน่าจะเป็น (%)": [prob_h * 100, prob_d * 100, prob_a * 100]
+        }).set_index("ผลลัพธ์")
+        st.bar_chart(chart_df)
 
 # ==========================================
 # แท็บ 2: สแกน The Odds API
