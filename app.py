@@ -190,7 +190,6 @@ def fetch_single_match_odds(api_key, sport_key, home_csv, away_csv, valid_teams)
     a_raw = target_match.get("away_team", "")
     best_h = best_d = best_a = 0.0
 
-    # เก็บราคา spreads แยกตามขนาดแต้มต่อ (abs(point))
     spread_candidates = {}
     for bk in target_match.get("bookmakers", []):
         for mkt in bk.get("markets", []):
@@ -218,7 +217,6 @@ def fetch_single_match_odds(api_key, sport_key, home_csv, away_csv, valid_teams)
                     h_pr = float(h_out["price"])
                     a_pr = float(a_out["price"])
                     mag = round(abs(h_pt), 2)
-                    # เลือกเรตที่ราคากลางใกล้เคียง 1.90 ที่สุด
                     closeness = abs(h_pr - 1.90) + abs(a_pr - 1.90)
                     prev = spread_candidates.get(mag)
                     if not prev or closeness < prev["closeness"]:
@@ -232,7 +230,6 @@ def fetch_single_match_odds(api_key, sport_key, home_csv, away_csv, valid_teams)
 
     chosen_spread = None
     if spread_candidates:
-        # เลือก mag ที่ราคามีความสมดุลที่สุด
         best_mag = min(spread_candidates.keys(), key=lambda k: spread_candidates[k]["closeness"])
         chosen_spread = spread_candidates[best_mag]
 
@@ -499,14 +496,13 @@ def generate_investment_summary(
 
     return action, reason_ah, goal_view, warnings, top_scores[0][0]
 
-    def generate_quant_guru_brief(
+def generate_quant_guru_brief(
     home_team, away_team, fav_name, dog_name, fav_is_home,
     ah_line, line_label, fav_in, dog_in, is_my_hk,
     ah_res, prob_h, prob_d, prob_a, h_elo, a_elo,
     odd_h, odd_d, odd_a,
     exp_h, exp_a, top_scores, prob_over_25, prob_btts, ev_threshold
 ):
-    # 1. แปลงค่าน้ำฝั่งต่อและฝั่งรองเป็นอัตราส่วนกำไรสุทธิ (b = Net Profit per 1 unit risk)
     def net_b(odd_val):
         if is_my_hk:
             return odd_val if odd_val >= 0 else (1.0 / abs(odd_val))
@@ -516,9 +512,8 @@ def generate_investment_summary(
         if ev <= 0 or b <= 0:
             return 0.0
         full_k = ev / b
-        return min(full_k * 0.25, 0.05)  # Quarter-Kelly และแคปไม่เกิน 5% ของพอร์ต
+        return min(full_k * 0.25, 0.05)
 
-    # 2. รวบรวม EV จากทั้ง 1X2 และ Asian Handicap เพื่อหา "ตัวเลือกที่ดีที่สุด"
     ev_h = (prob_h * odd_h) - 1.0
     ev_d = (prob_d * odd_d) - 1.0
     ev_a = (prob_a * odd_a) - 1.0
@@ -533,7 +528,6 @@ def generate_investment_summary(
     best = max(candidates, key=lambda x: x["ev"])
     stake_pct = kelly_quarter(best["ev"], best["b"]) * 100.0
 
-    # 3. สร้างคำวินิจฉัยหลัก (Verdict)
     if best["ev"] >= ev_threshold:
         verdict = f"🎯 ฟันธงสาย Quant: **กด {best['pick']}** (ตลาด {best['market']} @ {best['odd_txt']})"
         edge_txt = (
@@ -551,7 +545,6 @@ def generate_investment_summary(
         )
         sizing_txt = "สัดส่วนเงินลงทุน: **0% (เก็บกระสุนไว้รอคู่ที่ EV เป็นบวกชัดเจน)**"
 
-    # 4. มุมมองสกอร์สูง/ต่ำ & Fair Odds
     p_under_25 = 1.0 - prob_over_25
     xg_tot = exp_h + exp_a
     if prob_over_25 >= 0.58:
@@ -563,7 +556,6 @@ def generate_investment_summary(
     else:
         totals_txt = f"ประตูรวมยังออกได้สองหน้า (สูง 2.5 ลูก **{prob_over_25*100:.1f}%** / ต่ำ **{p_under_25*100:.1f}%**, xG รวม **{xg_tot:.2f}**) ไม่แนะนำให้จับคู่สูง/ต่ำคู่นี้ครับ"
 
-    # 5. โน้ตเช็กความเสี่ยงจากหน้างาน
     elo_gap = h_elo - a_elo
     notes = [f"ค่าพลัง Elo เจ้าบ้านนำอยู่ **{elo_gap:+.0f}** จุด (สกอร์เต็ง 1: **{top_scores[0][0]}**, BTTS: **{prob_btts*100:.1f}%**)"]
     if abs(exp_h - exp_a) < ah_line - 0.5 and ah_line >= 1.0:
@@ -572,7 +564,6 @@ def generate_investment_summary(
         notes.append("คู่นี้มีค่าน้ำแดงมาเลย์ ระบบคำนวณแบบ 'เสียไม่เต็ม-ได้เต็ม' ให้แล้วเรียบร้อย")
 
     return verdict, edge_txt, sizing_txt, totals_txt, notes
-
 
 # ==========================================
 # 5. Sidebar & โหลดโมเดลตามลีก
@@ -621,7 +612,6 @@ with tab1:
         away_team = st.selectbox("ทีมเยือน (Away)", teams, index=1 if len(teams) > 1 else 0)
         a_rest = st.slider("จำนวนวันพักทีมเยือน", 2, 14, 7)
 
-    # ปุ่มดึงราคาเฉพาะคู่ที่เลือกจาก API
     if home_team != away_team:
         b_col1, b_col2 = st.columns([1.4, 2.6])
         with b_col1:
@@ -787,7 +777,7 @@ with tab1:
             st.markdown(f"- **แนวโน้มสกอร์ & ประตู:** {goal_view_txt} | สกอร์เต็ง 1 คือ **{top1_score}**")
             st.markdown(f"- **ข้อควรระวัง:** {' • '.join(warn_list)}")
 
-                # --- กล่องบทวิเคราะห์ฉบับกูรูสาย Quant ---
+        # --- กล่องบทวิเคราะห์ฉบับกูรูสาย Quant ---
         st.divider()
         st.subheader("🎙️ บทวิเคราะห์ฉบับกูรูสาย Quant")
 
@@ -805,7 +795,6 @@ with tab1:
             st.markdown(f"💰 **การบริหารหน้าตัก:** {q_sizing}")
             st.markdown(f"⚽ **มุมมองสูง/ต่ำ (Totals):** {q_totals}")
             st.markdown(f"⚠️ **Quant Risk Note:** {' | '.join(q_notes)}")
-
 
         # --- ส่วนที่ 4: ทำนายสกอร์ & สูง/ต่ำ (Poisson Model) ---
         st.divider()
