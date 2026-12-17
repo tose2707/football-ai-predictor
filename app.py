@@ -431,16 +431,16 @@ with st.sidebar:
 model, feat_cols, state, teams, last_updated = load_and_train(league_cfg["csv"])
 
 st.title(f"⚽ {selected_league} — AI Predictor & Value Bet")
-st.caption(f"โมเดล: Calibrated XGBoost + Poisson (Asian Handicap & Score) | อัปเดตสถิติล่าสุด: {last_updated}")
+st.caption(f"โมเดล: Calibrated XGBoost + Poisson (1X2, Asian Handicap & Score) | อัปเดตสถิติล่าสุด: {last_updated}")
 
 tab1, tab2, tab3 = st.tabs([
-    "🎯 ทำนายคู่เดียว & ราคาต่อรองไทย",
+    "🎯 ทำนายคู่เดียว & ราคาต่อรอง",
     "📅 สแกนโปรแกรมนัดถัดไป (API)",
     "📊 อันดับ Elo & กราฟฟอร์มทีม"
 ])
 
 # ==========================================
-# แท็บ 1: ทำนายคู่เดียว + Asian Handicap + สรุป + สกอร์
+# แท็บ 1: ทำนายคู่เดียว + 1X2 แบบเดิม + Asian Handicap + สรุป + สกอร์
 # ==========================================
 with tab1:
     c1, c2 = st.columns(2)
@@ -451,19 +451,34 @@ with tab1:
         away_team = st.selectbox("ทีมเยือน (Away)", teams, index=1 if len(teams) > 1 else 0)
         a_rest = st.slider("จำนวนวันพักทีมเยือน", 2, 14, 7)
 
+    st.subheader("💰 กรอกราคาต่อรองตลาด (Decimal Odds 1X2)")
+    o1, o2, o3 = st.columns(3)
+    odd_h = o1.number_input("เจ้าบ้านชนะ (H)", min_value=1.01, value=2.00, step=0.05)
+    odd_d = o2.number_input("เสมอ (D)", min_value=1.01, value=3.50, step=0.05)
+    odd_a = o3.number_input("ทีมเยือนชนะ (A)", min_value=1.01, value=3.80, step=0.05)
+
     if home_team == away_team:
         st.warning("กรุณาเลือกทีมเหย้าและทีมเยือนให้ต่างกัน")
     else:
         prob_h, prob_d, prob_a, h_elo, a_elo = predict_match(model, feat_cols, state, home_team, away_team, h_rest, a_rest)
         exp_h, exp_a, top_scores, prob_over_25, prob_btts, score_matrix = predict_score_poisson(state, home_team, away_team)
 
-        # --- ส่วนที่ 1: ผลแพ้-ชนะ 1X2 (XGBoost) ---
+        # --- ส่วนที่ 1: ผลแพ้-ชนะ 1X2 & Value Bet แบบเดิม ---
         st.divider()
-        st.subheader("📊 โอกาสชนะ-เสมอ-แพ้ (XGBoost)")
         m1, m2, m3 = st.columns(3)
         m1.metric(f"🏠 {home_team} ชนะ", f"{prob_h*100:.1f}%", f"Fair Odds: {1/prob_h:.2f} | Elo: {h_elo:.0f}")
         m2.metric("🤝 เสมอ", f"{prob_d*100:.1f}%", f"Fair Odds: {1/prob_d:.2f}")
         m3.metric(f"✈️ {away_team} ชนะ", f"{prob_a*100:.1f}%", f"Fair Odds: {1/prob_a:.2f} | Elo: {a_elo:.0f}")
+
+        st.subheader("🔥 ผลวิเคราะห์ Value Bet (1X2)")
+        ev_h, ev_d, ev_a = (prob_h * odd_h) - 1, (prob_d * odd_d) - 1, (prob_a * odd_a) - 1
+        found = False
+        for label, odd, ev in [(f"{home_team} ชนะ (H)", odd_h, ev_h), ("เสมอ (D)", odd_d, ev_d), (f"{away_team} ชนะ (A)", odd_a, ev_a)]:
+            if ev >= ev_threshold and odd <= max_odds_filter:
+                st.success(f"✅ **VALUE BET:** {label} @ {odd:.2f} | Expected Value (EV) = **+{ev*100:.1f}%**")
+                found = True
+        if not found:
+            st.info(f"➖ ยังไม่พบหน้าที่มี EV เกินเกณฑ์ {ev_threshold*100:.0f}% (EV สูงสุดตอนนี้คือ {max(ev_h, ev_d, ev_a)*100:+.1f}%)")
 
         # --- ส่วนที่ 2: ราคาต่อรองเอเชียแบบไทย (Asian Handicap) ---
         st.divider()
@@ -509,7 +524,7 @@ with tab1:
         else:
             st.info(f"➖ ราคานี้ยังไม่มีฝั่งไหนคุ้มเกินเกณฑ์ EV {ev_threshold*100:.0f}% (ฝั่งต่อ EV {ev_fav*100:+.1f}% | ฝั่งรอง EV {ev_dog*100:+.1f}%)")
 
-        # --- กล่องสรุปผลการวิเคราะห์ & แนะนำการลงทุน ---
+        # --- ส่วนที่ 3: กล่องสรุปผลการวิเคราะห์ & แนะนำการลงทุน ---
         st.divider()
         st.subheader("🧠 สรุปผลการวิเคราะห์ & แนะนำการลงทุน")
 
@@ -526,7 +541,7 @@ with tab1:
             st.markdown(f"- **แนวโน้มสกอร์ & ประตู:** {goal_view_txt} | สกอร์เต็ง 1 คือ **{top1_score}**")
             st.markdown(f"- **ข้อควรระวัง:** {' • '.join(warn_list)}")
 
-        # --- ส่วนที่ 3: ทำนายสกอร์ & สูง/ต่ำ (Poisson Model) ---
+        # --- ส่วนที่ 4: ทำนายสกอร์ & สูง/ต่ำ (Poisson Model) ---
         st.divider()
         st.subheader("⚽ ทำนายสกอร์ & สูง/ต่ำ (Poisson Model)")
 
@@ -539,22 +554,6 @@ with tab1:
         g1.metric("🎯 คาดการณ์ประตู (xG)", f"{exp_h:.2f} - {exp_a:.2f}", f"รวม {exp_h + exp_a:.2f} ลูก")
         g2.metric("📈 สูง 2.5 ลูก (Over 2.5)", f"{prob_over_25*100:.1f}%", f"ต่ำ 2.5 ลูก: {(1-prob_over_25)*100:.1f}%")
         g3.metric("⚔️ ยิงทั้งสองฝั่ง (BTTS)", f"{prob_btts*100:.1f}%", f"ไม่ยิงทั้งคู่: {(1-prob_btts)*100:.1f}%")
-
-        # --- ส่วนที่ 4: เช็ก Value Bet ราคา 1X2 ---
-        with st.expander("💰 เช็ก Value Bet ราคา 1X2 แบบยุโรป (คลิกเพื่อเปิด)"):
-            o1, o2, o3 = st.columns(3)
-            odd_h = o1.number_input("เจ้าบ้านชนะ (H)", min_value=1.01, value=2.00, step=0.05)
-            odd_d = o2.number_input("เสมอ (D)", min_value=1.01, value=3.50, step=0.05)
-            odd_a = o3.number_input("ทีมเยือนชนะ (A)", min_value=1.01, value=3.80, step=0.05)
-
-            ev_h, ev_d, ev_a = (prob_h * odd_h) - 1, (prob_d * odd_d) - 1, (prob_a * odd_a) - 1
-            found = False
-            for label, odd, ev in [(f"{home_team} ชนะ (H)", odd_h, ev_h), ("เสมอ (D)", odd_d, ev_d), (f"{away_team} ชนะ (A)", odd_a, ev_a)]:
-                if ev >= ev_threshold and odd <= max_odds_filter:
-                    st.success(f"✅ **VALUE BET (1X2):** {label} @ {odd:.2f} | EV = **+{ev*100:.1f}%**")
-                    found = True
-            if not found:
-                st.info(f"➖ ยังไม่พบหน้าที่มี EV เกินเกณฑ์ {ev_threshold*100:.0f}% (EV สูงสุดตอนนี้คือ {max(ev_h, ev_d, ev_a)*100:+.1f}%)")
 
         st.divider()
         chart_df = pd.DataFrame({
