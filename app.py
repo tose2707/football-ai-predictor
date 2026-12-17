@@ -350,6 +350,50 @@ def analyze_asian_handicap(matrix, fav_is_home, line, fav_net_odd, dog_net_odd):
         "fair_fav_net": fair_fav_net, "fair_dog_net": fair_dog_net,
     }
 
+    def generate_investment_summary(
+    home_team, away_team, fav_name, dog_name, fav_is_home,
+    ah_line, line_label, fav_in, dog_in, is_my_hk,
+    ah_res, prob_h, prob_d, prob_a,
+    exp_h, exp_a, top_scores, prob_over_25, prob_btts, ev_threshold
+):
+    ev_fav = ah_res["ev_fav"]
+    ev_dog = ah_res["ev_dog"]
+    best_ah_ev = max(ev_fav, ev_dog)
+
+    # 1. กำหนดคำแนะนำหลัก (Action)
+    if best_ah_ev >= ev_threshold:
+        if ev_fav >= ev_dog:
+            action = f"✅ **แนะนำลงเงิน: ฝั่งต่อ {fav_name} ({line_label})** @ {fav_in:+.2f}"
+            reason_ah = f"มีค่าคาดหวัง (EV) สูงถึง **+{ev_fav*100:.1f}%** โอกาสได้เต็ม/ได้ครึ่งรวม **{(ah_res['wf']+ah_res['wh'])*100:.1f}%** คุ้มกว่าค่าน้ำที่ตลาดเปิด"
+        else:
+            action = f"✅ **แนะนำลงเงิน: ฝั่งรอง {dog_name} (+{ah_line:g})** @ {dog_in:+.2f}"
+            reason_ah = f"มีค่าคาดหวัง (EV) สูงถึง **+{ev_dog*100:.1f}%** โอกาสไม่แพ้ขาด/กินเต็ม-กินครึ่งรวม **{(ah_res['lf']+ah_res['lh'])*100:.1f}%** ราคามีความคุ้มค่าสูง"
+    else:
+        action = "⏸️ **แนะนำ: ผ่าน / รอดูราคา (No Value Bet)**"
+        reason_ah = f"ยังไม่มีฝั่งไหนที่ EV ผ่านเกณฑ์ขั้นต่ำ **+{ev_threshold*100:.0f}%** (ฝั่งต่อ EV {ev_fav*100:+.1f}% | ฝั่งรอง EV {ev_dog*100:+.1f}%) การฝืนเล่นระยะยาวเสียเปรียบเจ้ามือ"
+
+    # 2. มุมมองสกอร์และประตูรวม
+    xg_total = exp_h + exp_a
+    if prob_over_25 >= 0.55:
+        goal_view = f"เกมมีแนวโน้มเปิดแลกยิงกันเยอะ (**สูง 2.5 ลูก {prob_over_25*100:.1f}%**, xG รวม {xg_total:.2f} ลูก)"
+    elif (1 - prob_over_25) >= 0.55:
+        goal_view = f"เกมมีแนวโน้มอึดอัดยิงน้อย (**ต่ำ 2.5 ลูก {(1-prob_over_25)*100:.1f}%**, xG รวม {xg_total:.2f} ลูก)"
+    else:
+        goal_view = f"โอกาสสูง/ต่ำสูสี (**สูง 2.5 ลูก {prob_over_25*100:.1f}%**, xG รวม {xg_total:.2f} ลูก) สกอร์ลุ้นได้หลายหน้า"
+
+    # 3. มุมมองความเสี่ยง / คำเตือน
+    warnings = []
+    if is_my_hk and ((fav_is_home and fav_in < 0) or (not fav_is_home and dog_in < 0)):
+        warnings.append("มีราคาน้ำแดงมาเลย์ (เสียไม่เต็ม 1 หน่วยเวลาแพ้ แต่ได้เต็ม 1 หน่วยเวลาชนะ)")
+    if ah_line >= 1.5 and ah_res["wf"] < 0.30:
+        warnings.append(f"ราคาต่อ {line_label} ค่อนข้างสูง แต่โอกาสยิงขาดกินเต็มมีเพียง {ah_res['wf']*100:.1f}% ต้องลุ้นเหนื่อย")
+    if abs(prob_h - prob_a) < 0.08:
+        warnings.append("ความน่าจะเป็นของสองทีมค่อนข้างสูสี เกมพลิกง่าย ควรแบ่งเงินเล่นพอประมาณ")
+    if not warnings:
+        warnings.append("เป็นข้อมูลจากสถิติบอลลีกเท่านั้น ควรเช็กตัวจริงเจ็บ/แบนและสภาพอากาศก่อนเตะอีกครั้ง")
+
+    return action, reason_ah, goal_view, warnings, top_scores[0][0]
+
 # ==========================================
 # 5. Sidebar & โหลดโมเดลตามลีก
 # ==========================================
@@ -484,6 +528,24 @@ with tab1:
             st.success(f"✅ **VALUE BET (แฮนดิแคป):** เลือก **ฝั่งรอง {dog_name} (+{ah_line:g})** @ {dog_in:+.2f} | EV = **+{ev_dog*100:.1f}%**")
         else:
             st.info(f"➖ ราคานี้ยังไม่มีฝั่งไหนคุ้มเกินเกณฑ์ EV {ev_threshold*100:.0f}% (ฝั่งต่อ EV {ev_fav*100:+.1f}% | ฝั่งรอง EV {ev_dog*100:+.1f}%)")
+
+                # --- กล่องสรุปผลการวิเคราะห์ & แนะนำการลงทุน ---
+        st.divider()
+        st.subheader("🧠 สรุปผลการวิเคราะห์ & แนะนำการลงทุน")
+
+        action_txt, reason_ah_txt, goal_view_txt, warn_list, top1_score = generate_investment_summary(
+            home_team, away_team, fav_name, dog_name, fav_is_home,
+            ah_line, line_label, fav_in, dog_in, is_my_hk,
+            ah_res, prob_h, prob_d, prob_a,
+            exp_h, exp_a, top_scores, prob_over_25, prob_btts, ev_threshold
+        )
+
+        with st.container(border=True):
+            st.markdown(f"### {action_txt}")
+            st.markdown(f"- **เหตุผลด้านราคาต่อรอง:** {reason_ah_txt}")
+            st.markdown(f"- **แนวโน้มสกอร์ & ประตู:** {goal_view_txt} | สกอร์เต็ง 1 คือ **{top1_score}**")
+            st.markdown(f"- **ข้อควรระวัง:** {' • '.join(warn_list)}")
+
 
 
         # --- ส่วนที่ 3: ทำนายสกอร์ & สูง/ต่ำ (Poisson Model) ---
