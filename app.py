@@ -149,6 +149,101 @@ def match_team_name(api_name, valid_csv_teams):
     matches = difflib.get_close_matches(api_name, valid_csv_teams, n=1, cutoff=0.5)
     return matches[0] if matches else api_name
 
+def find_closest_ah_line_label(abs_point):
+    best_label = "ครึ่งลูก (0.5)"
+    best_diff = 999.0
+    for lbl, val in AH_LINES.items():
+        d = abs(abs_point - val)
+        if d < best_diff:
+            best_diff = d
+            best_label = lbl
+    return best_label
+
+def decimal_to_hk(dec_odd):
+    return round(max(dec_odd - 1.0, 0.05), 2)
+
+def fetch_single_match_odds(api_key, sport_key, home_csv, away_csv, valid_teams):
+    url = f"https://api.the-odds-api.com/v4/sports/{sport_key}/odds/"
+    params = {
+        "apiKey": api_key,
+        "regions": "uk,eu",
+        "markets": "h2h,spreads",
+        "oddsFormat": "decimal",
+    }
+    resp = requests.get(url, params=params, timeout=15)
+    resp.raise_for_status()
+    matches = resp.json()
+    remaining = resp.headers.get("x-requests-remaining", "N/A")
+
+    target_match = None
+    for m in matches:
+        h_mapped = match_team_name(m.get("home_team", ""), valid_teams)
+        a_mapped = match_team_name(m.get("away_team", ""), valid_teams)
+        if h_mapped == home_csv and a_mapped == away_csv:
+            target_match = m
+            break
+
+    if not target_match:
+        return None, remaining
+
+    h_raw = target_match.get("home_team", "")
+    a_raw = target_match.get("away_team", "")
+    best_h = best_d = best_a = 0.0
+
+    # เก็บราคา spreads แยกตามขนาดแต้มต่อ (abs(point))
+    spread_candidates = {}
+    for bk in target_match.get("bookmakers", []):
+        for mkt in bk.get("markets", []):
+            mkey = mkt.get("key")
+            if mkey == "h2h":
+                for out in mkt.get("outcomes", []):
+                    name = out.get("name")
+                    price = float(out.get("price", 0.0))
+                    if name == h_raw:
+                        best_h = max(best_h, price)
+                    elif name == a_raw:
+                        best_a = max(best_a, price)
+                    elif name == "Draw":
+                        best_d = max(best_d, price)
+            elif mkey == "spreads":
+                h_out = a_out = None
+                for out in mkt.get("outcomes", []):
+                    if out.get("name") == h_raw:
+                        h_out = out
+                    elif out.get("name") == a_raw:
+                        a_out = out
+                if h_out and a_out and h_out.get("point") is not None and a_out.get("point") is not None:
+                    h_pt = float(h_out["point"])
+                    a_pt = float(a_out["point"])
+                    h_pr = float(h_out["price"])
+                    a_pr = float(a_out["price"])
+                    mag = round(abs(h_pt), 2)
+                    # เลือกเรตที่ราคากลางใกล้เคียง 1.90 ที่สุด
+                    closeness = abs(h_pr - 1.90) + abs(a_pr - 1.90)
+                    prev = spread_candidates.get(mag)
+                    if not prev or closeness < prev["closeness"]:
+                        spread_candidates[mag] = {
+                            "closeness": closeness,
+                            "h_pt": h_pt,
+                            "a_pt": a_pt,
+                            "h_dec": h_pr,
+                            "a_dec": a_pr,
+                        }
+
+    chosen_spread = None
+    if spread_candidates:
+        # เลือก mag ที่ราคามีความสมดุลที่สุด
+        best_mag = min(spread_candidates.keys(), key=lambda k: spread_candidates[k]["closeness"])
+        chosen_spread = spread_candidates[best_mag]
+
+    return {
+        "commence_time": target_match.get("commence_time", ""),
+        "best_h": best_h,
+        "best_d": best_d,
+        "best_a": best_a,
+        "spread": chosen_spread,
+    }, remaining
+
 # ==========================================
 # 4. โหลดข้อมูล + เทรนโมเดล & ฟังก์ชันคำนวณ
 # ==========================================
@@ -416,7 +511,7 @@ with st.sidebar:
     max_odds_filter = st.slider("จำกัดราคาสูงสุด (Max Odds)", 2.0, 10.0, 5.0, 0.5)
 
     default_api_key = get_secret("ODDS_API_KEY", "")
-    odds_api_key = st.text_input("The Odds API Key (แท็บ 2)", value=default_api_key, type="password")
+    odds_api_key = st.text_input("The Odds API Key", value=default_api_key, type="password")
 
     if st.button("🔄 รีเฟรชข้อมูลและเทรนใหม่"):
         st.cache_resource.clear()
@@ -440,7 +535,7 @@ tab1, tab2, tab3 = st.tabs([
 ])
 
 # ==========================================
-# แท็บ 1: ทำนายคู่เดียว + 1X2 แบบเดิม + Asian Handicap + สรุป + สกอร์
+# แท็บ 1: ทำนายคู่เดียว + ปุ่มดึงราคาเฉพาะคู่ที่เลือก
 # ==========================================
 with tab1:
     c1, c2 = st.columns(2)
@@ -451,11 +546,72 @@ with tab1:
         away_team = st.selectbox("ทีมเยือน (Away)", teams, index=1 if len(teams) > 1 else 0)
         a_rest = st.slider("จำนวนวันพักทีมเยือน", 2, 14, 7)
 
+    # ปุ่มดึงราคาเฉพาะคู่ที่เลือกจาก API
+    if home_team != away_team:
+        b_col1, b_col2 = st.columns([1.4, 2.6])
+        with b_col1:
+            fetch_clicked = st.button("📡 ดึงราคาคู่ที่เลือกจาก API", type="primary", use_container_width=True)
+        with b_col2:
+            if not odds_api_key:
+                st.caption("กรอก The Odds API Key ที่แถบด้านซ้ายเพื่อดึงราคาอัตโนมัติ")
+            else:
+                st.caption(f"ดึงเฉพาะคู่ **{home_team} vs {away_team}** (ประหยัดโควตา API)")
+
+        if fetch_clicked:
+            if not odds_api_key:
+                st.warning("กรุณากรอก The Odds API Key ที่แถบด้านซ้ายก่อนครับ")
+            else:
+                try:
+                    with st.spinner(f"กำลังดึงราคา {home_team} vs {away_team}..."):
+                        data_match, rem = fetch_single_match_odds(
+                            odds_api_key, league_cfg["odds_sport"], home_team, away_team, teams
+                        )
+                    if not data_match:
+                        st.info(f"ไม่พบราคาเปิดของคู่ **{home_team} vs {away_team}** ในโปรแกรมนัดถัดไปขณะนี้ (โควตาคงเหลือ: {rem})")
+                    else:
+                        if data_match["best_h"] > 1.0:
+                            st.session_state["odd_h"] = float(data_match["best_h"])
+                        if data_match["best_d"] > 1.0:
+                            st.session_state["odd_d"] = float(data_match["best_d"])
+                        if data_match["best_a"] > 1.0:
+                            st.session_state["odd_a"] = float(data_match["best_a"])
+
+                        sp = data_match.get("spread")
+                        if sp:
+                            h_pt = sp["h_pt"]
+                            a_pt = sp["a_pt"]
+                            if h_pt <= a_pt:
+                                st.session_state["fav_side"] = f"🏠 {home_team} ต่อ"
+                                mag = abs(h_pt)
+                                fav_dec, dog_dec = sp["h_dec"], sp["a_dec"]
+                            else:
+                                st.session_state["fav_side"] = f"✈️ {away_team} ต่อ"
+                                mag = abs(a_pt)
+                                fav_dec, dog_dec = sp["a_dec"], sp["h_dec"]
+
+                            st.session_state["line_label"] = find_closest_ah_line_label(mag)
+                            fmt_curr = st.session_state.get("odd_fmt", "มาเลย์ / ฮ่องกง (เช่น 0.81 หรือ -0.99)")
+                            if fmt_curr.startswith("มาเลย์"):
+                                st.session_state["fav_in"] = float(decimal_to_hk(fav_dec))
+                                st.session_state["dog_in"] = float(decimal_to_hk(dog_dec))
+                            else:
+                                st.session_state["fav_in"] = float(fav_dec)
+                                st.session_state["dog_in"] = float(dog_dec)
+
+                        st.success(
+                            f"ดึงราคา **{home_team} vs {away_team}** สำเร็จ! "
+                            f"1X2: {data_match['best_h']:.2f} / {data_match['best_d']:.2f} / {data_match['best_a']:.2f} "
+                            f"(โควตา API คงเหลือ: {rem})"
+                        )
+                        st.rerun()
+                except Exception as e:
+                    st.error(f"ดึงราคาไม่สำเร็จ: {e}")
+
     st.subheader("💰 กรอกราคาต่อรองตลาด (Decimal Odds 1X2)")
     o1, o2, o3 = st.columns(3)
-    odd_h = o1.number_input("เจ้าบ้านชนะ (H)", min_value=1.01, value=2.00, step=0.05)
-    odd_d = o2.number_input("เสมอ (D)", min_value=1.01, value=3.50, step=0.05)
-    odd_a = o3.number_input("ทีมเยือนชนะ (A)", min_value=1.01, value=3.80, step=0.05)
+    odd_h = o1.number_input("เจ้าบ้านชนะ (H)", min_value=1.01, value=st.session_state.get("odd_h", 2.00), step=0.05, key="odd_h")
+    odd_d = o2.number_input("เสมอ (D)", min_value=1.01, value=st.session_state.get("odd_d", 3.50), step=0.05, key="odd_d")
+    odd_a = o3.number_input("ทีมเยือนชนะ (A)", min_value=1.01, value=st.session_state.get("odd_a", 3.80), step=0.05, key="odd_a")
 
     if home_team == away_team:
         st.warning("กรุณาเลือกทีมเหย้าและทีมเยือนให้ต่างกัน")
@@ -463,7 +619,7 @@ with tab1:
         prob_h, prob_d, prob_a, h_elo, a_elo = predict_match(model, feat_cols, state, home_team, away_team, h_rest, a_rest)
         exp_h, exp_a, top_scores, prob_over_25, prob_btts, score_matrix = predict_score_poisson(state, home_team, away_team)
 
-        # --- ส่วนที่ 1: ผลแพ้-ชนะ 1X2 & Value Bet แบบเดิม ---
+        # --- ส่วนที่ 1: ผลแพ้-ชนะ 1X2 & Value Bet ---
         st.divider()
         m1, m2, m3 = st.columns(3)
         m1.metric(f"🏠 {home_team} ชนะ", f"{prob_h*100:.1f}%", f"Fair Odds: {1/prob_h:.2f} | Elo: {h_elo:.0f}")
@@ -484,26 +640,41 @@ with tab1:
         st.divider()
         st.subheader("⚖️ วิเคราะห์ราคาต่อรองเอเชีย (Asian Handicap)")
 
+        fav_options = [f"🏠 {home_team} ต่อ", f"✈️ {away_team} ต่อ"]
+        default_fav = st.session_state.get("fav_side", fav_options[0])
+        if default_fav not in fav_options:
+            default_fav = fav_options[0]
+
+        line_options = list(AH_LINES.keys())
+        default_line = st.session_state.get("line_label", line_options[2])
+        if default_line not in line_options:
+            default_line = line_options[2]
+
+        fmt_options = ["มาเลย์ / ฮ่องกง (เช่น 0.81 หรือ -0.99)", "รวมทุน (เช่น 1.90)"]
+        default_fmt = st.session_state.get("odd_fmt", fmt_options[0])
+        if default_fmt not in fmt_options:
+            default_fmt = fmt_options[0]
+
         ah1, ah2, ah3 = st.columns([1.3, 1.3, 1.4])
         with ah1:
-            fav_side = st.selectbox("ฝั่งทีมต่อ", [f"🏠 {home_team} ต่อ", f"✈️ {away_team} ต่อ"])
+            fav_side = st.selectbox("ฝั่งทีมต่อ", fav_options, index=fav_options.index(default_fav), key="fav_side")
             fav_is_home = fav_side.startswith("🏠")
         with ah2:
-            line_label = st.selectbox("ราคาต่อรอง", list(AH_LINES.keys()), index=2)
+            line_label = st.selectbox("ราคาต่อรอง", line_options, index=line_options.index(default_line), key="line_label")
             ah_line = AH_LINES[line_label]
         with ah3:
-            odd_fmt = st.radio("รูปแบบค่าน้ำ", ["มาเลย์ / ฮ่องกง (เช่น 0.81 หรือ -0.99)", "รวมทุน (เช่น 1.90)"], horizontal=True)
+            odd_fmt = st.radio("รูปแบบค่าน้ำ", fmt_options, index=fmt_options.index(default_fmt), horizontal=True, key="odd_fmt")
             is_my_hk = odd_fmt.startswith("มาเลย์")
 
         k1, k2 = st.columns(2)
         fav_name = home_team if fav_is_home else away_team
         dog_name = away_team if fav_is_home else home_team
         if is_my_hk:
-            fav_in = k1.number_input(f"ค่าน้ำฝั่งต่อ ({fav_name} -{ah_line:g})", min_value=-5.00, max_value=10.00, value=0.90, step=0.05)
-            dog_in = k2.number_input(f"ค่าน้ำฝั่งรอง ({dog_name} +{ah_line:g})", min_value=-5.00, max_value=10.00, value=0.95, step=0.05)
+            fav_in = k1.number_input(f"ค่าน้ำฝั่งต่อ ({fav_name} -{ah_line:g})", min_value=-5.00, max_value=10.00, value=float(st.session_state.get("fav_in", 0.90)), step=0.05, key="fav_in")
+            dog_in = k2.number_input(f"ค่าน้ำฝั่งรอง ({dog_name} +{ah_line:g})", min_value=-5.00, max_value=10.00, value=float(st.session_state.get("dog_in", 0.95)), step=0.05, key="dog_in")
         else:
-            fav_in = k1.number_input(f"ค่าน้ำฝั่งต่อ ({fav_name} -{ah_line:g})", min_value=1.05, max_value=20.00, value=1.90, step=0.05)
-            dog_in = k2.number_input(f"ค่าน้ำฝั่งรอง ({dog_name} +{ah_line:g})", min_value=1.05, max_value=20.00, value=1.95, step=0.05)
+            fav_in = k1.number_input(f"ค่าน้ำฝั่งต่อ ({fav_name} -{ah_line:g})", min_value=1.05, max_value=20.00, value=max(float(st.session_state.get("fav_in", 1.90)), 1.05), step=0.05, key="fav_in_dec")
+            dog_in = k2.number_input(f"ค่าน้ำฝั่งรอง ({dog_name} +{ah_line:g})", min_value=1.05, max_value=20.00, value=max(float(st.session_state.get("dog_in", 1.95)), 1.05), step=0.05, key="dog_in_dec")
 
         ah_res = analyze_asian_handicap(score_matrix, fav_is_home, ah_line, fav_in, dog_in, is_my_hk)
 
