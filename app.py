@@ -499,6 +499,81 @@ def generate_investment_summary(
 
     return action, reason_ah, goal_view, warnings, top_scores[0][0]
 
+    def generate_quant_guru_brief(
+    home_team, away_team, fav_name, dog_name, fav_is_home,
+    ah_line, line_label, fav_in, dog_in, is_my_hk,
+    ah_res, prob_h, prob_d, prob_a, h_elo, a_elo,
+    odd_h, odd_d, odd_a,
+    exp_h, exp_a, top_scores, prob_over_25, prob_btts, ev_threshold
+):
+    # 1. แปลงค่าน้ำฝั่งต่อและฝั่งรองเป็นอัตราส่วนกำไรสุทธิ (b = Net Profit per 1 unit risk)
+    def net_b(odd_val):
+        if is_my_hk:
+            return odd_val if odd_val >= 0 else (1.0 / abs(odd_val))
+        return max(odd_val - 1.0, 0.01)
+
+    def kelly_quarter(ev, b):
+        if ev <= 0 or b <= 0:
+            return 0.0
+        full_k = ev / b
+        return min(full_k * 0.25, 0.05)  # Quarter-Kelly และแคปไม่เกิน 5% ของพอร์ต
+
+    # 2. รวบรวม EV จากทั้ง 1X2 และ Asian Handicap เพื่อหา "ตัวเลือกที่ดีที่สุด"
+    ev_h = (prob_h * odd_h) - 1.0
+    ev_d = (prob_d * odd_d) - 1.0
+    ev_a = (prob_a * odd_a) - 1.0
+
+    candidates = [
+        {"market": "1X2", "pick": f"{home_team} ชนะ (H)", "ev": ev_h, "b": odd_h - 1.0, "odd_txt": f"{odd_h:.2f}", "prob": prob_h},
+        {"market": "1X2", "pick": "เสมอ (D)", "ev": ev_d, "b": odd_d - 1.0, "odd_txt": f"{odd_d:.2f}", "prob": prob_d},
+        {"market": "1X2", "pick": f"{away_team} ชนะ (A)", "ev": ev_a, "b": odd_a - 1.0, "odd_txt": f"{odd_a:.2f}", "prob": prob_a},
+        {"market": "Asian Handicap", "pick": f"ฝั่งต่อ {fav_name} ({line_label})", "ev": ah_res["ev_fav"], "b": net_b(fav_in), "odd_txt": f"{fav_in:+.2f}" if is_my_hk else f"{fav_in:.2f}", "prob": ah_res["wf"] + 0.5 * ah_res["wh"]},
+        {"market": "Asian Handicap", "pick": f"ฝั่งรอง {dog_name} (+{ah_line:g})", "ev": ah_res["ev_dog"], "b": net_b(dog_in), "odd_txt": f"{dog_in:+.2f}" if is_my_hk else f"{dog_in:.2f}", "prob": ah_res["lf"] + 0.5 * ah_res["lh"]},
+    ]
+    best = max(candidates, key=lambda x: x["ev"])
+    stake_pct = kelly_quarter(best["ev"], best["b"]) * 100.0
+
+    # 3. สร้างคำวินิจฉัยหลัก (Verdict)
+    if best["ev"] >= ev_threshold:
+        verdict = f"🎯 ฟันธงสาย Quant: **กด {best['pick']}** (ตลาด {best['market']} @ {best['odd_txt']})"
+        edge_txt = (
+            f"ตัวเลขไม่โกหกครับ หน้านี้มี **Edge (EV) +{best['ev']*100:.1f}%** "
+            f"ซึ่งชนะเกณฑ์ขั้นต่ำ (+{ev_threshold*100:.0f}%) ที่เราตั้งไว้ "
+            f"โอกาสทำเงินโดยประมาณอยู่ที่ **{best['prob']*100:.1f}%**"
+        )
+        sizing_txt = f"แนะนำจัดสรรทุนแบบ **Quarter-Kelly ที่ ~{stake_pct:.2f}% ของพอร์ต** (คุมความผันผวนระยะยาว)"
+    else:
+        verdict = "🛑 ฟันธงสาย Quant: **หมอบ / ข้ามคู่นี้ (No Bet)**"
+        edge_txt = (
+            f"ดีที่สุดที่หาได้ตอนนี้คือ **{best['pick']}** แต่ EV อยู่ที่ **{best['ev']*100:+.1f}%** "
+            f"ซึ่งยังไม่ผ่านเกณฑ์ **+{ev_threshold*100:.0f}%** "
+            f"สาย Quant จะไม่ฝืนเล่นคู่ที่เจ้ามือตั้งราคาได้เปรียบเราครับ"
+        )
+        sizing_txt = "สัดส่วนเงินลงทุน: **0% (เก็บกระสุนไว้รอคู่ที่ EV เป็นบวกชัดเจน)**"
+
+    # 4. มุมมองสกอร์สูง/ต่ำ & Fair Odds
+    p_under_25 = 1.0 - prob_over_25
+    xg_tot = exp_h + exp_a
+    if prob_over_25 >= 0.58:
+        fair_o = 1.0 / prob_over_25
+        totals_txt = f"เกมนี้ทรงเปิดแลก (xG รวม **{xg_tot:.2f}**) ชี้เป้า **สูง 2.5 ลูก ({prob_over_25*100:.1f}%)** — ถ้าได้ราคารวมทุนสูงกว่า **{fair_o:.2f}** (ฮ่องกง > {fair_o-1:.2f}) ถึงจะคุ้มกดครับ"
+    elif p_under_25 >= 0.58:
+        fair_u = 1.0 / p_under_25
+        totals_txt = f"เกมนี้ทรงอึดอัดยิงน้อย (xG รวม **{xg_tot:.2f}**) ชี้เป้า **ต่ำ 2.5 ลูก ({p_under_25*100:.1f}%)** — ถ้าได้ราคารวมทุนสูงกว่า **{fair_u:.2f}** (ฮ่องกง > {fair_u-1:.2f}) ถือว่ามี Value ครับ"
+    else:
+        totals_txt = f"ประตูรวมยังออกได้สองหน้า (สูง 2.5 ลูก **{prob_over_25*100:.1f}%** / ต่ำ **{p_under_25*100:.1f}%**, xG รวม **{xg_tot:.2f}**) ไม่แนะนำให้จับคู่สูง/ต่ำคู่นี้ครับ"
+
+    # 5. โน้ตเช็กความเสี่ยงจากหน้างาน
+    elo_gap = h_elo - a_elo
+    notes = [f"ค่าพลัง Elo เจ้าบ้านนำอยู่ **{elo_gap:+.0f}** จุด (สกอร์เต็ง 1: **{top_scores[0][0]}**, BTTS: **{prob_btts*100:.1f}%**)"]
+    if abs(exp_h - exp_a) < ah_line - 0.5 and ah_line >= 1.0:
+        notes.append(f"ราคาต่อ {line_label} ดูแพงกว่าผลต่าง xG ({exp_h - exp_a:+.2f} ลูก) ถ้าเจ้ามือกล้าต่อแรงผิดปกติ ให้เช็กข่าวตัวเจ็บ/โรเตชันก่อนเสมอ")
+    if is_my_hk and (fav_in < 0 or dog_in < 0):
+        notes.append("คู่นี้มีค่าน้ำแดงมาเลย์ ระบบคำนวณแบบ 'เสียไม่เต็ม-ได้เต็ม' ให้แล้วเรียบร้อย")
+
+    return verdict, edge_txt, sizing_txt, totals_txt, notes
+
+
 # ==========================================
 # 5. Sidebar & โหลดโมเดลตามลีก
 # ==========================================
@@ -711,6 +786,26 @@ with tab1:
             st.markdown(f"- **เหตุผลด้านราคาต่อรอง:** {reason_ah_txt}")
             st.markdown(f"- **แนวโน้มสกอร์ & ประตู:** {goal_view_txt} | สกอร์เต็ง 1 คือ **{top1_score}**")
             st.markdown(f"- **ข้อควรระวัง:** {' • '.join(warn_list)}")
+
+                # --- กล่องบทวิเคราะห์ฉบับกูรูสาย Quant ---
+        st.divider()
+        st.subheader("🎙️ บทวิเคราะห์ฉบับกูรูสาย Quant")
+
+        q_verdict, q_edge, q_sizing, q_totals, q_notes = generate_quant_guru_brief(
+            home_team, away_team, fav_name, dog_name, fav_is_home,
+            ah_line, line_label, fav_in, dog_in, is_my_hk,
+            ah_res, prob_h, prob_d, prob_a, h_elo, a_elo,
+            odd_h, odd_d, odd_a,
+            exp_h, exp_a, top_scores, prob_over_25, prob_btts, ev_threshold
+        )
+
+        with st.container(border=True):
+            st.markdown(f"### {q_verdict}")
+            st.markdown(f"📊 **มุมมองเชิงตัวเลข:** {q_edge}")
+            st.markdown(f"💰 **การบริหารหน้าตัก:** {q_sizing}")
+            st.markdown(f"⚽ **มุมมองสูง/ต่ำ (Totals):** {q_totals}")
+            st.markdown(f"⚠️ **Quant Risk Note:** {' | '.join(q_notes)}")
+
 
         # --- ส่วนที่ 4: ทำนายสกอร์ & สูง/ต่ำ (Poisson Model) ---
         st.divider()
