@@ -411,7 +411,7 @@ with tab1:
         m2.metric("🤝 เสมอ", f"{prob_d*100:.1f}%", f"Fair Odds: {1/prob_d:.2f}")
         m3.metric(f"✈️ {away_team} ชนะ", f"{prob_a*100:.1f}%", f"Fair Odds: {1/prob_a:.2f} | Elo: {a_elo:.0f}")
 
-        # --- ส่วนที่ 2: ราคาต่อรองเอเชียแบบไทย (Asian Handicap) ---
+                # --- ส่วนที่ 2: ราคาต่อรองเอเชียแบบไทย (Asian Handicap) ---
         st.divider()
         st.subheader("⚖️ วิเคราะห์ราคาต่อรองเอเชีย (Asian Handicap)")
 
@@ -423,41 +423,68 @@ with tab1:
             line_label = st.selectbox("ราคาต่อรอง", list(AH_LINES.keys()), index=2)
             ah_line = AH_LINES[line_label]
         with ah3:
-            odd_fmt = st.radio("รูปแบบค่าน้ำ", ["ฮ่องกง (เช่น 0.90)", "รวมทุน (เช่น 1.90)"], horizontal=True)
-            is_hk = odd_fmt.startswith("ฮ่องกง")
+            odd_fmt = st.radio("รูปแบบค่าน้ำ", ["มาเลย์ / ฮ่องกง (เช่น 0.81 หรือ -0.99)", "รวมทุน (เช่น 1.90)"], horizontal=True)
+            is_my_hk = odd_fmt.startswith("มาเลย์")
+
+        def calc_side_ev(p_full_win, p_half_win, p_half_loss, p_full_loss, odd_val, use_my_hk):
+            if use_my_hk:
+                if odd_val >= 0:
+                    profit_full = odd_val
+                    loss_full = 1.0
+                else:
+                    k = abs(odd_val)
+                    profit_full = 1.0
+                    loss_full = k
+            else:
+                profit_full = max(odd_val - 1.0, 0.0)
+                loss_full = 1.0
+            return (p_full_win * profit_full) + (p_half_win * 0.5 * profit_full) - (p_half_loss * 0.5 * loss_full) - (p_full_loss * loss_full)
 
         k1, k2 = st.columns(2)
         fav_name = home_team if fav_is_home else away_team
         dog_name = away_team if fav_is_home else home_team
-        if is_hk:
-            fav_in = k1.number_input(f"ค่าน้ำฝั่งต่อ ({fav_name} -{ah_line:g})", min_value=0.10, value=0.90, step=0.05)
-            dog_in = k2.number_input(f"ค่าน้ำฝั่งรอง ({dog_name} +{ah_line:g})", min_value=0.10, value=0.95, step=0.05)
-            fav_net, dog_net = fav_in, dog_in
+        if is_my_hk:
+            fav_in = k1.number_input(f"ค่าน้ำฝั่งต่อ ({fav_name} -{ah_line:g})", min_value=-5.00, max_value=10.00, value=0.90, step=0.05)
+            dog_in = k2.number_input(f"ค่าน้ำฝั่งรอง ({dog_name} +{ah_line:g})", min_value=-5.00, max_value=10.00, value=0.95, step=0.05)
         else:
-            fav_in = k1.number_input(f"ค่าน้ำฝั่งต่อ ({fav_name} -{ah_line:g})", min_value=1.10, value=1.90, step=0.05)
-            dog_in = k2.number_input(f"ค่าน้ำฝั่งรอง ({dog_name} +{ah_line:g})", min_value=1.10, value=1.95, step=0.05)
-            fav_net, dog_net = fav_in - 1.0, dog_in - 1.0
+            fav_in = k1.number_input(f"ค่าน้ำฝั่งต่อ ({fav_name} -{ah_line:g})", min_value=1.05, max_value=20.00, value=1.90, step=0.05)
+            dog_in = k2.number_input(f"ค่าน้ำฝั่งรอง ({dog_name} +{ah_line:g})", min_value=1.05, max_value=20.00, value=1.95, step=0.05)
 
-        ah_res = analyze_asian_handicap(score_matrix, fav_is_home, ah_line, fav_net, dog_net)
+        # คำนวณโอกาสแต่ละหน้าจาก score_matrix
+        wf = wh = push = lh = lf = 0.0
+        for (i, j), p in score_matrix.items():
+            diff = (i - j) if fav_is_home else (j - i)
+            margin = round(diff - ah_line, 2)
+            if margin >= 0.5: wf += p
+            elif margin == 0.25: wh += p
+            elif margin == 0.0: push += p
+            elif margin == -0.25: lh += p
+            else: lf += p
 
-        # แสดงการ์ดสรุปโอกาสของฝั่งต่อ
+        ev_fav = calc_side_ev(wf, wh, lh, lf, fav_in, is_my_hk)
+        ev_dog = calc_side_ev(lf, lh, wh, wf, dog_in, is_my_hk)
+
+        fav_win_eq = wf + 0.5 * wh
+        dog_win_eq = lf + 0.5 * lh
+        fair_fav_net = (dog_win_eq / fav_win_eq) if fav_win_eq > 0 else 99.0
+        fair_dog_net = (fav_win_eq / dog_win_eq) if dog_win_eq > 0 else 99.0
+
         p1, p2, p3, p4 = st.columns(4)
-        p1.metric(f"🔥 {fav_name} กินเต็ม", f"{ah_res['wf']*100:.1f}%", f"กินครึ่ง: {ah_res['wh']*100:.1f}%" if ah_res["wh"] > 0 else "ไม่มีกินครึ่ง")
-        p2.metric(f"🛡️ {dog_name} กินเต็ม", f"{ah_res['lf']*100:.1f}%", f"กินครึ่ง: {ah_res['lh']*100:.1f}%" if ah_res["lh"] > 0 else "ไม่มีกินครึ่ง")
-        p3.metric("🤝 ยก / คืนทุน", f"{ah_res['push']*100:.1f}%", f"เรต {line_label}")
+        p1.metric(f"🔥 {fav_name} กินเต็ม", f"{wf*100:.1f}%", f"กินครึ่ง: {wh*100:.1f}%" if wh > 0 else "ไม่มีกินครึ่ง")
+        p2.metric(f"🛡️ {dog_name} กินเต็ม", f"{lf*100:.1f}%", f"กินครึ่ง: {lh*100:.1f}%" if lh > 0 else "ไม่มีกินครึ่ง")
+        p3.metric("🤝 ยก / คืนทุน", f"{push*100:.1f}%", f"เรต {line_label}")
 
-        fair_fav_show = ah_res["fair_fav_net"] if is_hk else (ah_res["fair_fav_net"] + 1.0)
-        fair_dog_show = ah_res["fair_dog_net"] if is_hk else (ah_res["fair_dog_net"] + 1.0)
+        fair_fav_show = fair_fav_net if is_my_hk else (fair_fav_net + 1.0)
+        fair_dog_show = fair_dog_net if is_my_hk else (fair_dog_net + 1.0)
         p4.metric("💎 ค่าน้ำที่เหมาะสม (Fair)", f"{fair_fav_show:.2f} / {fair_dog_show:.2f}", "ฝั่งต่อ / ฝั่งรอง")
 
-        # ฟันธง Value Bet ของราคาแฮนดิแคป
-        ev_fav, ev_dog = ah_res["ev_fav"], ah_res["ev_dog"]
         if ev_fav >= ev_threshold and ev_fav >= ev_dog:
-            st.success(f"✅ **VALUE BET (แฮนดิแคป):** เลือก **ฝั่งต่อ {fav_name} (-{ah_line:g})** @ {fav_in:.2f} | EV = **+{ev_fav*100:.1f}%**")
+            st.success(f"✅ **VALUE BET (แฮนดิแคป):** เลือก **ฝั่งต่อ {fav_name} (-{ah_line:g})** @ {fav_in:+.2f} | EV = **+{ev_fav*100:.1f}%**")
         elif ev_dog >= ev_threshold and ev_dog > ev_fav:
-            st.success(f"✅ **VALUE BET (แฮนดิแคป):** เลือก **ฝั่งรอง {dog_name} (+{ah_line:g})** @ {dog_in:.2f} | EV = **+{ev_dog*100:.1f}%**")
+            st.success(f"✅ **VALUE BET (แฮนดิแคป):** เลือก **ฝั่งรอง {dog_name} (+{ah_line:g})** @ {dog_in:+.2f} | EV = **+{ev_dog*100:.1f}%**")
         else:
             st.info(f"➖ ราคานี้ยังไม่มีฝั่งไหนคุ้มเกินเกณฑ์ EV {ev_threshold*100:.0f}% (ฝั่งต่อ EV {ev_fav*100:+.1f}% | ฝั่งรอง EV {ev_dog*100:+.1f}%)")
+
 
         # --- ส่วนที่ 3: ทำนายสกอร์ & สูง/ต่ำ (Poisson Model) ---
         st.divider()
