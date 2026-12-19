@@ -108,7 +108,7 @@ if not check_password():
     st.stop()
 
 # ==========================================
-# 3. ตั้งค่าลีก & ราคาต่อรองเอเชีย & จับคู่ชื่อทีม
+# 3. ตั้งค่าลีก & ราคาต่อรองเอเชีย & เส้นสูง/ต่ำ & จับคู่ชื่อทีม
 # ==========================================
 LEAGUES = {
     "🏴󠁧󠁢󠁥󠁮󠁧󠁿 Premier League (อังกฤษ)": {"csv": "E0",  "odds_sport": "soccer_epl"},
@@ -129,6 +129,22 @@ AH_LINES = {
     "สองลูก (2.0)": 2.0,
     "สองลูกควบสองลูกครึ่ง (2.25)": 2.25,
     "สองลูกครึ่ง (2.5)": 2.5,
+}
+
+OU_LINES = {
+    "1.5 (ลูกครึ่ง)": 1.5,
+    "1.75 (ลูกครึ่งควบสอง)": 1.75,
+    "2.0 (สองลูก)": 2.0,
+    "2.25 (สองลูกควบสองลูกครึ่ง)": 2.25,
+    "2.5 (สองลูกครึ่ง)": 2.5,
+    "2.75 (สองลูกครึ่งควบสาม)": 2.75,
+    "3.0 (สามลูก)": 3.0,
+    "3.25 (สามลูกควบสามลูกครึ่ง)": 3.25,
+    "3.5 (สามลูกครึ่ง)": 3.5,
+    "3.75 (สามลูกครึ่งควบสี่)": 3.75,
+    "4.0 (สี่ลูก)": 4.0,
+    "4.25 (สี่ลูกควบสี่ลูกครึ่ง)": 4.25,
+    "4.5 (สี่ลูกครึ่ง)": 4.5,
 }
 
 SPECIAL_TEAM_MAP = {
@@ -411,20 +427,6 @@ def predict_score_poisson(state, home, away):
     prob_btts = sum(p for (i, j), p in matrix.items() if i >= 1 and j >= 1)
     return exp_h, exp_a, scores[:3], prob_over_25, prob_btts, matrix
 
-def calc_binary_ev(p_win, odd_val, use_my_hk):
-    p_loss = max(1.0 - p_win, 0.0)
-    if use_my_hk:
-        if odd_val >= 0:
-            profit = odd_val
-            loss = 1.0
-        else:
-            profit = 1.0
-            loss = abs(odd_val)
-    else:
-        profit = max(odd_val - 1.0, 0.0)
-        loss = 1.0
-    return (p_win * profit) - (p_loss * loss)
-
 def calc_side_ev(p_full_win, p_half_win, p_half_loss, p_full_loss, odd_val, use_my_hk):
     if use_my_hk:
         if odd_val >= 0:
@@ -469,11 +471,40 @@ def analyze_asian_handicap(matrix, fav_is_home, line, fav_in, dog_in, is_my_hk):
         "fair_fav_net": fair_fav_net, "fair_dog_net": fair_dog_net,
     }
 
+def analyze_over_under(matrix, line, over_in, under_in, is_my_hk):
+    wf = wh = push = lh = lf = 0.0
+    for (i, j), p in matrix.items():
+        margin = round((i + j) - line, 2)
+        if margin >= 0.5:
+            wf += p
+        elif margin == 0.25:
+            wh += p
+        elif margin == 0.0:
+            push += p
+        elif margin == -0.25:
+            lh += p
+        else:
+            lf += p
+
+    ev_over = calc_side_ev(wf, wh, lh, lf, over_in, is_my_hk)
+    ev_under = calc_side_ev(lf, lh, wh, wf, under_in, is_my_hk)
+
+    over_eq = wf + 0.5 * wh
+    under_eq = lf + 0.5 * lh
+    fair_over_net = (under_eq / over_eq) if over_eq > 0 else 99.0
+    fair_under_net = (over_eq / under_eq) if under_eq > 0 else 99.0
+
+    return {
+        "wf": wf, "wh": wh, "push": push, "lh": lh, "lf": lf,
+        "ev_over": ev_over, "ev_under": ev_under,
+        "fair_over_net": fair_over_net, "fair_under_net": fair_under_net,
+    }
+
 def generate_investment_summary(
     home_team, away_team, fav_name, dog_name, fav_is_home,
     ah_line, line_label, fav_in, dog_in, is_my_hk,
     ah_res, prob_h, prob_d, prob_a,
-    exp_h, exp_a, top_scores, prob_over_25, prob_btts, ev_threshold
+    exp_h, exp_a, top_scores, ou_line, ou_res, prob_btts, ev_threshold
 ):
     ev_fav = ah_res["ev_fav"]
     ev_dog = ah_res["ev_dog"]
@@ -491,12 +522,14 @@ def generate_investment_summary(
         reason_ah = f"ยังไม่มีฝั่งไหนที่ EV ผ่านเกณฑ์ขั้นต่ำ **+{ev_threshold*100:.0f}%** (ฝั่งต่อ EV {ev_fav*100:+.1f}% | ฝั่งรอง EV {ev_dog*100:+.1f}%) การฝืนเล่นระยะยาวเสียเปรียบเจ้ามือ"
 
     xg_total = exp_h + exp_a
-    if prob_over_25 >= 0.55:
-        goal_view = f"เกมมีแนวโน้มเปิดแลกยิงกันเยอะ (**สูง 2.5 ลูก {prob_over_25*100:.1f}%**, xG รวม {xg_total:.2f} ลูก)"
-    elif (1 - prob_over_25) >= 0.55:
-        goal_view = f"เกมมีแนวโน้มอึดอัดยิงน้อย (**ต่ำ 2.5 ลูก {(1-prob_over_25)*100:.1f}%**, xG รวม {xg_total:.2f} ลูก)"
+    p_o = ou_res["wf"] + 0.5 * ou_res["wh"]
+    p_u = ou_res["lf"] + 0.5 * ou_res["lh"]
+    if p_o >= 0.55:
+        goal_view = f"เส้น **{ou_line:g} ลูก** เอียงไปทาง **สูง ({p_o*100:.1f}%**, xG รวม {xg_total:.2f} ลูก)"
+    elif p_u >= 0.55:
+        goal_view = f"เส้น **{ou_line:g} ลูก** เอียงไปทาง **ต่ำ ({p_u*100:.1f}%**, xG รวม {xg_total:.2f} ลูก)"
     else:
-        goal_view = f"โอกาสสูง/ต่ำสูสี (**สูง 2.5 ลูก {prob_over_25*100:.1f}%**, xG รวม {xg_total:.2f} ลูก) สกอร์ลุ้นได้หลายหน้า"
+        goal_view = f"เส้น **{ou_line:g} ลูก** โอกาสสูสี (สูง {p_o*100:.1f}% / ต่ำ {p_u*100:.1f}%, xG รวม {xg_total:.2f} ลูก)"
 
     warnings = []
     if is_my_hk and ((fav_is_home and fav_in < 0) or (not fav_is_home and dog_in < 0)):
@@ -515,8 +548,8 @@ def generate_quant_guru_brief(
     ah_line, line_label, fav_in, dog_in, is_my_hk,
     ah_res, prob_h, prob_d, prob_a, h_elo, a_elo,
     odd_h, odd_d, odd_a,
-    ou_in, ou_is_hk, ev_over, ev_under,
-    exp_h, exp_a, top_scores, prob_over_25, prob_btts, ev_threshold
+    ou_line, ou_line_label, ou_over_in, ou_under_in, ou_is_hk, ou_res,
+    exp_h, exp_a, top_scores, prob_btts, ev_threshold
 ):
     def net_b(odd_val, use_hk):
         if use_hk:
@@ -529,7 +562,6 @@ def generate_quant_guru_brief(
         full_k = ev / b
         return min(full_k * 0.25, 0.05)
 
-    p_under_25 = 1.0 - prob_over_25
     ev_h = (prob_h * odd_h) - 1.0
     ev_d = (prob_d * odd_d) - 1.0
     ev_a = (prob_a * odd_a) - 1.0
@@ -540,8 +572,8 @@ def generate_quant_guru_brief(
         {"market": "1X2", "pick": f"{away_team} ชนะ (A)", "ev": ev_a, "b": odd_a - 1.0, "odd_txt": f"{odd_a:.2f}", "prob": prob_a},
         {"market": "Asian Handicap", "pick": f"ฝั่งต่อ {fav_name} ({line_label})", "ev": ah_res["ev_fav"], "b": net_b(fav_in, is_my_hk), "odd_txt": f"{fav_in:+.2f}" if is_my_hk else f"{fav_in:.2f}", "prob": ah_res["wf"] + 0.5 * ah_res["wh"]},
         {"market": "Asian Handicap", "pick": f"ฝั่งรอง {dog_name} (+{ah_line:g})", "ev": ah_res["ev_dog"], "b": net_b(dog_in, is_my_hk), "odd_txt": f"{dog_in:+.2f}" if is_my_hk else f"{dog_in:.2f}", "prob": ah_res["lf"] + 0.5 * ah_res["lh"]},
-        {"market": "สูง/ต่ำ 2.5", "pick": "สูง 2.5 ลูก (Over 2.5)", "ev": ev_over, "b": net_b(ou_in, ou_is_hk), "odd_txt": f"{ou_in:+.2f}" if ou_is_hk else f"{ou_in:.2f}", "prob": prob_over_25},
-        {"market": "สูง/ต่ำ 2.5", "pick": "ต่ำ 2.5 ลูก (Under 2.5)", "ev": ev_under, "b": net_b(ou_in, ou_is_hk), "odd_txt": f"{ou_in:+.2f}" if ou_is_hk else f"{ou_in:.2f}", "prob": p_under_25},
+        {"market": f"สูง/ต่ำ {ou_line:g}", "pick": f"สูง {ou_line:g} ลูก (Over)", "ev": ou_res["ev_over"], "b": net_b(ou_over_in, ou_is_hk), "odd_txt": f"{ou_over_in:+.2f}" if ou_is_hk else f"{ou_over_in:.2f}", "prob": ou_res["wf"] + 0.5 * ou_res["wh"]},
+        {"market": f"สูง/ต่ำ {ou_line:g}", "pick": f"ต่ำ {ou_line:g} ลูก (Under)", "ev": ou_res["ev_under"], "b": net_b(ou_under_in, ou_is_hk), "odd_txt": f"{ou_under_in:+.2f}" if ou_is_hk else f"{ou_under_in:.2f}", "prob": ou_res["lf"] + 0.5 * ou_res["lh"]},
     ]
     best = max(candidates, key=lambda x: x["ev"])
     stake_pct = kelly_quarter(best["ev"], best["b"]) * 100.0
@@ -564,29 +596,20 @@ def generate_quant_guru_brief(
         sizing_txt = "สัดส่วนเงินลงทุน: **0% (เก็บกระสุนไว้รอคู่ที่ EV เป็นบวกชัดเจน)**"
 
     xg_tot = exp_h + exp_a
-    if prob_over_25 >= 0.58:
-        fair_o = 1.0 / prob_over_25
-        totals_txt = (
-            f"เกมนี้ทรงเปิดแลก (xG รวม **{xg_tot:.2f}**) ชี้เป้า **สูง 2.5 ลูก ({prob_over_25*100:.1f}%)** "
-            f"— Fair Odds รวมทุน **{fair_o:.2f}** (ฮ่องกง **{fair_o-1:.2f}**) | EV สูงตอนนี้ **{ev_over*100:+.1f}%**"
-        )
-    elif p_under_25 >= 0.58:
-        fair_u = 1.0 / p_under_25
-        totals_txt = (
-            f"เกมนี้ทรงอึดอัดยิงน้อย (xG รวม **{xg_tot:.2f}**) ชี้เป้า **ต่ำ 2.5 ลูก ({p_under_25*100:.1f}%)** "
-            f"— Fair Odds รวมทุน **{fair_u:.2f}** (ฮ่องกง **{fair_u-1:.2f}**) | EV ต่ำตอนนี้ **{ev_under*100:+.1f}%**"
-        )
-    else:
-        totals_txt = (
-            f"ประตูรวมยังออกได้สองหน้า (สูง 2.5 ลูก **{prob_over_25*100:.1f}%** / ต่ำ **{p_under_25*100:.1f}%**, xG รวม **{xg_tot:.2f}**) "
-            f"| EV สูง **{ev_over*100:+.1f}%** / EV ต่ำ **{ev_under*100:+.1f}%**"
-        )
+    fair_o_show = ou_res["fair_over_net"] if ou_is_hk else (ou_res["fair_over_net"] + 1.0)
+    fair_u_show = ou_res["fair_under_net"] if ou_is_hk else (ou_res["fair_under_net"] + 1.0)
+    totals_txt = (
+        f"เส้น **{ou_line_label}** (xG รวม **{xg_tot:.2f}**) — "
+        f"สูงกินเต็ม **{ou_res['wf']*100:.1f}%** / ต่ำกินเต็ม **{ou_res['lf']*100:.1f}%** | "
+        f"Fair สูง/ต่ำ **{fair_o_show:.2f} / {fair_u_show:.2f}** | "
+        f"EV สูง **{ou_res['ev_over']*100:+.1f}%** / EV ต่ำ **{ou_res['ev_under']*100:+.1f}%**"
+    )
 
     elo_gap = h_elo - a_elo
     notes = [f"ค่าพลัง Elo เจ้าบ้านนำอยู่ **{elo_gap:+.0f}** จุด (สกอร์เต็ง 1: **{top_scores[0][0]}**, BTTS: **{prob_btts*100:.1f}%**)"]
     if abs(exp_h - exp_a) < ah_line - 0.5 and ah_line >= 1.0:
         notes.append(f"ราคาต่อ {line_label} ดูแพงกว่าผลต่าง xG ({exp_h - exp_a:+.2f} ลูก) ถ้าเจ้ามือกล้าต่อแรงผิดปกติ ให้เช็กข่าวตัวเจ็บ/โรเตชันก่อนเสมอ")
-    if (is_my_hk and (fav_in < 0 or dog_in < 0)) or (ou_is_hk and ou_in < 0):
+    if (is_my_hk and (fav_in < 0 or dog_in < 0)) or (ou_is_hk and (ou_over_in < 0 or ou_under_in < 0)):
         notes.append("มีค่าน้ำแดงมาเลย์ ระบบคำนวณแบบ 'เสียไม่เต็ม-ได้เต็ม' ให้แล้วเรียบร้อย")
 
     return verdict, edge_txt, sizing_txt, totals_txt, notes
@@ -709,7 +732,6 @@ with tab1:
     else:
         prob_h, prob_d, prob_a, h_elo, a_elo = predict_match(model, feat_cols, state, home_team, away_team, h_rest, a_rest)
         exp_h, exp_a, top_scores, prob_over_25, prob_btts, score_matrix = predict_score_poisson(state, home_team, away_team)
-        p_under_25 = 1.0 - prob_over_25
 
         # --- ส่วนที่ 1: ผลแพ้-ชนะ 1X2 & Value Bet ---
         st.divider()
@@ -787,47 +809,50 @@ with tab1:
         else:
             st.info(f"➖ ราคานี้ยังไม่มีฝั่งไหนคุ้มเกินเกณฑ์ EV {ev_threshold*100:.0f}% (ฝั่งต่อ EV {ev_fav*100:+.1f}% | ฝั่งรอง EV {ev_dog*100:+.1f}%)")
 
-        # --- ส่วนที่ 2.5: วิเคราะห์ Value Bet & Fair Odds ตลาดสูง/ต่ำ (Over/Under 2.5) ---
+        # --- ส่วนที่ 2.5: วิเคราะห์ตลาดสูง/ต่ำ (Over/Under ทุกเส้นราคา) ---
         st.divider()
-        st.subheader("📉 วิเคราะห์ Value Bet & Fair Odds ตลาดสูง/ต่ำ (Over/Under 2.5)")
+        st.subheader("📉 วิเคราะห์ Value Bet & Fair Odds ตลาดสูง/ต่ำ (Over/Under)")
 
-        ou_c1, ou_c2 = st.columns([1.6, 1.4])
-        with ou_c1:
+        ou_top1, ou_top2 = st.columns([1.4, 1.6])
+        with ou_top1:
+            ou_line_label = st.selectbox("เลือกเส้นราคาสูง/ต่ำ (ออดซ)", list(OU_LINES.keys()), index=4, key="ou_line_label")
+            ou_line = OU_LINES[ou_line_label]
+        with ou_top2:
             ou_fmt = st.radio(
                 "รูปแบบค่าน้ำสูง/ต่ำ",
-                ["มาเลย์ / ฮ่องกง (เช่น 0.85 หรือ -0.90)", "รวมทุน (เช่น 1.85)"],
+                ["มาเลย์ / ฮ่องกง (เช่น 0.82 หรือ -0.90)", "รวมทุน (เช่น 1.85)"],
                 horizontal=True,
                 key="ou_fmt"
             )
             ou_is_hk = ou_fmt.startswith("มาเลย์")
-        with ou_c2:
-            if ou_is_hk:
-                ou_in = st.number_input("กรอกค่าน้ำตลาด 2.5 ลูก", min_value=-5.00, max_value=10.00, value=0.85, step=0.05, key="ou_in_hk")
-            else:
-                ou_in = st.number_input("กรอกค่าน้ำตลาด 2.5 ลูก", min_value=1.05, max_value=20.00, value=1.85, step=0.05, key="ou_in_dec")
 
-        ev_over = calc_binary_ev(prob_over_25, ou_in, ou_is_hk)
-        ev_under = calc_binary_ev(p_under_25, ou_in, ou_is_hk)
+        ou_k1, ou_k2 = st.columns(2)
+        if ou_is_hk:
+            ou_over_in = ou_k1.number_input(f"ค่าน้ำฝั่งสูง (Over {ou_line:g})", min_value=-5.00, max_value=10.00, value=0.82, step=0.05, key="ou_over_hk")
+            ou_under_in = ou_k2.number_input(f"ค่าน้ำฝั่งต่ำ (Under {ou_line:g})", min_value=-5.00, max_value=10.00, value=1.06, step=0.05, key="ou_under_hk")
+        else:
+            ou_over_in = ou_k1.number_input(f"ค่าน้ำฝั่งสูง (Over {ou_line:g})", min_value=1.05, max_value=20.00, value=1.82, step=0.05, key="ou_over_dec")
+            ou_under_in = ou_k2.number_input(f"ค่าน้ำฝั่งต่ำ (Under {ou_line:g})", min_value=1.05, max_value=20.00, value=2.06, step=0.05, key="ou_under_dec")
 
-        fair_over_dec = (1.0 / prob_over_25) if prob_over_25 > 0 else 99.0
-        fair_under_dec = (1.0 / p_under_25) if p_under_25 > 0 else 99.0
-        fair_over_show = (fair_over_dec - 1.0) if ou_is_hk else fair_over_dec
-        fair_under_show = (fair_under_dec - 1.0) if ou_is_hk else fair_under_dec
+        ou_res = analyze_over_under(score_matrix, ou_line, ou_over_in, ou_under_in, ou_is_hk)
+        fair_over_show = ou_res["fair_over_net"] if ou_is_hk else (ou_res["fair_over_net"] + 1.0)
+        fair_under_show = ou_res["fair_under_net"] if ou_is_hk else (ou_res["fair_under_net"] + 1.0)
 
-        u1, u2, u3 = st.columns(3)
-        u1.metric("📈 สูง 2.5 ลูก (Over)", f"{prob_over_25*100:.1f}%", f"Fair: {fair_over_show:.2f} | EV: {ev_over*100:+.1f}%")
-        u2.metric("📉 ต่ำ 2.5 ลูก (Under)", f"{p_under_25*100:.1f}%", f"Fair: {fair_under_show:.2f} | EV: {ev_under*100:+.1f}%")
-        u3.metric("🎯 ประตูคาดหวังรวม (xG)", f"{exp_h + exp_a:.2f} ลูก", f"เหย้า {exp_h:.2f} + เยือน {exp_a:.2f}")
+        u1, u2, u3, u4 = st.columns(4)
+        u1.metric(f"📈 สูง {ou_line:g} กินเต็ม", f"{ou_res['wf']*100:.1f}%", f"ได้ครึ่ง: {ou_res['wh']*100:.1f}%" if ou_res["wh"] > 0 else "ไม่มีได้ครึ่ง")
+        u2.metric(f"📉 ต่ำ {ou_line:g} กินเต็ม", f"{ou_res['lf']*100:.1f}%", f"ได้ครึ่ง: {ou_res['lh']*100:.1f}%" if ou_res["lh"] > 0 else "ไม่มีได้ครึ่ง")
+        u3.metric("🤝 ยก / คืนทุน", f"{ou_res['push']*100:.1f}%", f"xG รวม: {exp_h + exp_a:.2f}")
+        u4.metric("💎 Fair สูง / ต่ำ", f"{fair_over_show:.2f} / {fair_under_show:.2f}", "ค่าน้ำที่เหมาะสม")
 
+        ev_over, ev_under = ou_res["ev_over"], ou_res["ev_under"]
         if ev_over >= ev_threshold and ev_over >= ev_under:
-            st.success(f"✅ **VALUE BET (สูง/ต่ำ):** เลือก **สูง 2.5 ลูก (Over 2.5)** @ {ou_in:+.2f} | EV = **+{ev_over*100:.1f}%**")
+            st.success(f"✅ **VALUE BET (สูง/ต่ำ):** เลือก **สูง {ou_line:g} ลูก (Over)** @ {ou_over_in:+.2f} | EV = **+{ev_over*100:.1f}%**")
         elif ev_under >= ev_threshold and ev_under > ev_over:
-            st.success(f"✅ **VALUE BET (สูง/ต่ำ):** เลือก **ต่ำ 2.5 ลูก (Under 2.5)** @ {ou_in:+.2f} | EV = **+{ev_under*100:.1f}%**")
+            st.success(f"✅ **VALUE BET (สูง/ต่ำ):** เลือก **ต่ำ {ou_line:g} ลูก (Under)** @ {ou_under_in:+.2f} | EV = **+{ev_under*100:.1f}%**")
         else:
             st.info(
-                f"➖ ตลาดสูง/ต่ำ 2.5 ยังไม่คุ้มเกินเกณฑ์ EV {ev_threshold*100:.0f}% "
-                f"(สูง EV {ev_over*100:+.1f}% | ต่ำ EV {ev_under*100:+.1f}%) — "
-                f"Fair Odds สูง/ต่ำ คือ {fair_over_show:.2f} / {fair_under_show:.2f}"
+                f"➖ เส้น {ou_line:g} ลูก ยังไม่คุ้มเกินเกณฑ์ EV {ev_threshold*100:.0f}% "
+                f"(สูง EV {ev_over*100:+.1f}% | ต่ำ EV {ev_under*100:+.1f}%)"
             )
 
         # --- ส่วนที่ 3: กล่องสรุปผลการวิเคราะห์ & แนะนำการลงทุน ---
@@ -838,7 +863,7 @@ with tab1:
             home_team, away_team, fav_name, dog_name, fav_is_home,
             ah_line, line_label, fav_in, dog_in, is_my_hk,
             ah_res, prob_h, prob_d, prob_a,
-            exp_h, exp_a, top_scores, prob_over_25, prob_btts, ev_threshold
+            exp_h, exp_a, top_scores, ou_line, ou_res, prob_btts, ev_threshold
         )
 
         with st.container(border=True):
@@ -856,8 +881,8 @@ with tab1:
             ah_line, line_label, fav_in, dog_in, is_my_hk,
             ah_res, prob_h, prob_d, prob_a, h_elo, a_elo,
             odd_h, odd_d, odd_a,
-            ou_in, ou_is_hk, ev_over, ev_under,
-            exp_h, exp_a, top_scores, prob_over_25, prob_btts, ev_threshold
+            ou_line, ou_line_label, ou_over_in, ou_under_in, ou_is_hk, ou_res,
+            exp_h, exp_a, top_scores, prob_btts, ev_threshold
         )
 
         with st.container(border=True):
@@ -878,7 +903,7 @@ with tab1:
 
         g1, g2, g3 = st.columns(3)
         g1.metric("🎯 คาดการณ์ประตู (xG)", f"{exp_h:.2f} - {exp_a:.2f}", f"รวม {exp_h + exp_a:.2f} ลูก")
-        g2.metric("📈 สูง 2.5 ลูก (Over 2.5)", f"{prob_over_25*100:.1f}%", f"ต่ำ 2.5 ลูก: {p_under_25*100:.1f}%")
+        g2.metric("📈 สูง 2.5 ลูก (Over 2.5)", f"{prob_over_25*100:.1f}%", f"ต่ำ 2.5 ลูก: {(1-prob_over_25)*100:.1f}%")
         g3.metric("⚔️ ยิงทั้งสองฝั่ง (BTTS)", f"{prob_btts*100:.1f}%", f"ไม่ยิงทั้งคู่: {(1-prob_btts)*100:.1f}%")
 
         st.divider()
